@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 
 const browseFolderMock = vi.fn();
+const buildLightboxScopeMock = vi.fn();
 
 vi.mock("@/lib/media-root", () => ({
   resolveConfiguredMediaRoot: () => "C:\\media-root"
@@ -12,7 +13,7 @@ vi.mock("@/lib/root-browser", () => ({
 }));
 
 vi.mock("@/lib/lightbox-scope", () => ({
-  buildLightboxScope: () => null
+  buildLightboxScope: (...args: unknown[]) => buildLightboxScopeMock(...args)
 }));
 
 vi.mock("next/navigation", () => ({
@@ -26,12 +27,14 @@ import HomePage from "./page";
 describe("HomePage shell", () => {
   beforeEach(() => {
     browseFolderMock.mockReset();
+    buildLightboxScopeMock.mockReset();
     browseFolderMock.mockResolvedValue({
       folders: [],
       media: [],
       nextCursor: null,
       mode: "normal"
     });
+    buildLightboxScopeMock.mockReturnValue(null);
   });
 
   it("renders with mobile-first dark shell classes", async () => {
@@ -173,5 +176,30 @@ describe("HomePage shell", () => {
     expect(markup).toContain("data-video-badge=\"true\"");
     expect(markup).toContain("Video");
     expect(markup).toContain("Play");
+  });
+
+  it("advances lightbox navigation across folder boundaries by carrying the next server cursor", async () => {
+    browseFolderMock.mockResolvedValue({
+      folders: [],
+      media: [
+        { name: "a.jpg", path: "C:\\media-root\\a.jpg", isPreviewable: true },
+        { name: "b.jpg", path: "C:\\media-root\\b.jpg", isPreviewable: true }
+      ],
+      nextCursor: "cursor-next-page",
+      mode: "normal"
+    });
+    buildLightboxScopeMock.mockReturnValue({
+      items: [
+        { name: "a.jpg", path: "C:\\media-root\\a.jpg", isPreviewable: true },
+        { name: "b.jpg", path: "C:\\media-root\\b.jpg", isPreviewable: true }
+      ],
+      current: { name: "b.jpg", path: "C:\\media-root\\b.jpg", isPreviewable: true },
+      previous: { name: "a.jpg", path: "C:\\media-root\\a.jpg", isPreviewable: true },
+      next: null
+    });
+
+    const markup = renderToStaticMarkup(await HomePage({ searchParams: { lightbox: "b.jpg" } }));
+
+    expect(markup).toContain("href=\"/?cursor=cursor-next-page&amp;lightbox=b.jpg\">Next</a>");
   });
 });

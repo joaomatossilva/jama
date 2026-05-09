@@ -326,6 +326,16 @@ export default async function HomePage({
                 >
                   Next
                 </Link>
+              ) : lightboxScope.current && entries.nextCursor ? (
+                <Link
+                  href={buildHref({
+                    folder: currentFolderParam,
+                    cursor: entries.nextCursor,
+                    lightbox: toRelativeMediaPath(lightboxScope.current.path)
+                  })}
+                >
+                  Next
+                </Link>
               ) : (
                 "Next"
               )}
