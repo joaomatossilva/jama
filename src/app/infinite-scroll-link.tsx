@@ -32,7 +32,7 @@ export function InfiniteScrollLink({ href, children }: InfiniteScrollLinkProps) 
         }
 
         didNavigateRef.current = true;
-        router.push(href);
+        router.push(href, { scroll: false });
       },
       { rootMargin: "256px 0px" }
     );
