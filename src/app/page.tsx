@@ -1,13 +1,17 @@
 import path from "node:path";
 import Link from "next/link";
 
+import { buildLightboxScope } from "@/lib/lightbox-scope";
 import { resolveMediaRoot } from "@/lib/media-root";
 import { browseFolder } from "@/lib/root-browser";
 
 export const dynamic = "force-dynamic";
+const MEDIA_PAGE_SIZE = 2;
 
 type HomePageSearchParams = {
   folder?: string | string[];
+  cursor?: string | string[];
+  lightbox?: string | string[];
 };
 
 export default async function HomePage({
@@ -19,16 +23,46 @@ export default async function HomePage({
   const rawFolder = Array.isArray(resolvedSearchParams.folder)
     ? resolvedSearchParams.folder[0]
     : resolvedSearchParams.folder;
+  const rawCursor = Array.isArray(resolvedSearchParams.cursor)
+    ? resolvedSearchParams.cursor[0]
+    : resolvedSearchParams.cursor;
+  const rawLightbox = Array.isArray(resolvedSearchParams.lightbox)
+    ? resolvedSearchParams.lightbox[0]
+    : resolvedSearchParams.lightbox;
 
   const mediaRoot = resolveMediaRoot();
   const relativeFolder = rawFolder?.trim();
   const currentFolder = relativeFolder ? path.resolve(mediaRoot, relativeFolder) : mediaRoot;
   const entries = await browseFolder({
     mediaRoot,
-    folderPath: currentFolder
+    folderPath: currentFolder,
+    cursor: rawCursor,
+    pageSize: MEDIA_PAGE_SIZE
   });
   const rootLabel = path.basename(mediaRoot) || mediaRoot;
   const currentLabel = path.basename(currentFolder) || currentFolder;
+  const relativeCurrentFolder = path.relative(mediaRoot, currentFolder).replaceAll("\\", "/");
+  const currentFolderParam = relativeCurrentFolder ? relativeCurrentFolder : undefined;
+
+  function buildHref(params: { folder?: string; cursor?: string; lightbox?: string }): string {
+    const query = new URLSearchParams();
+    if (params.folder) {
+      query.set("folder", params.folder);
+    }
+    if (params.cursor) {
+      query.set("cursor", params.cursor);
+    }
+    if (params.lightbox) {
+      query.set("lightbox", params.lightbox);
+    }
+
+    const serialized = query.toString();
+    return serialized ? `/?${serialized}` : "/";
+  }
+
+  const lightboxScope = rawLightbox
+    ? buildLightboxScope(entries.media, path.resolve(mediaRoot, rawLightbox))
+    : null;
 
   return (
     <main>
@@ -48,7 +82,11 @@ export default async function HomePage({
           <ul>
             {entries.folders.map((folder) => (
               <li key={folder.path}>
-                <Link href={`/?folder=${encodeURIComponent(path.relative(mediaRoot, folder.path).replaceAll("\\", "/"))}`}>
+                <Link
+                  href={buildHref({
+                    folder: path.relative(mediaRoot, folder.path).replaceAll("\\", "/")
+                  })}
+                >
                   {folder.name}
                 </Link>
               </li>
@@ -60,15 +98,82 @@ export default async function HomePage({
       <section>
         <h2>Media</h2>
         {entries.media.length === 0 ? (
-          <p>No supported media found in this root.</p>
+          <p>No media found in this folder.</p>
         ) : (
           <ul>
             {entries.media.map((media) => (
-              <li key={media.path}>{media.name}</li>
+              <li key={media.path}>
+                {media.name}
+                {media.isPreviewable ? (
+                  <>
+                    {" "}
+                    -{" "}
+                    <Link
+                      href={buildHref({
+                        folder: currentFolderParam,
+                        cursor: rawCursor,
+                        lightbox: path.relative(mediaRoot, media.path).replaceAll("\\", "/")
+                      })}
+                    >
+                      Open
+                    </Link>
+                  </>
+                ) : (
+                  " (non-previewable)"
+                )}
+              </li>
             ))}
           </ul>
         )}
+        {entries.nextCursor ? (
+          <p>
+            <Link
+              href={buildHref({
+                folder: currentFolderParam,
+                cursor: entries.nextCursor
+              })}
+            >
+              Load more media
+            </Link>
+          </p>
+        ) : null}
       </section>
+
+      {lightboxScope?.current ? (
+        <section>
+          <h2>Lightbox</h2>
+          <p>{lightboxScope.current.name}</p>
+          <p>
+            {lightboxScope.previous ? (
+              <Link
+                href={buildHref({
+                  folder: currentFolderParam,
+                  cursor: rawCursor,
+                  lightbox: path.relative(mediaRoot, lightboxScope.previous.path).replaceAll("\\", "/")
+                })}
+              >
+                Previous
+              </Link>
+            ) : (
+              "Previous"
+            )}{" "}
+            |{" "}
+            {lightboxScope.next ? (
+              <Link
+                href={buildHref({
+                  folder: currentFolderParam,
+                  cursor: rawCursor,
+                  lightbox: path.relative(mediaRoot, lightboxScope.next.path).replaceAll("\\", "/")
+                })}
+              >
+                Next
+              </Link>
+            ) : (
+              "Next"
+            )}
+          </p>
+        </section>
+      ) : null}
     </main>
   );
 }
