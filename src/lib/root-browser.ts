@@ -32,6 +32,7 @@ export type RootEntries = {
   folders: RootFolderEntry[];
   media: RootMediaEntry[];
   nextCursor: string | null;
+  mode: "normal" | "degraded-read-only";
 };
 
 const DEFAULT_DB_PATH = path.join(process.cwd(), "data", "metadata.sqlite");
@@ -163,7 +164,21 @@ function normalizePageSize(pageSize?: number): number {
   return normalized;
 }
 
-function readCachedEntries(db: DatabaseSync, targetFolder: string, options: BrowseFolderOptions): RootEntries {
+function isStorageUnavailableError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error.code === "ENOENT" || error.code === "ENOTDIR" || error.code === "EACCES" || error.code === "EPERM")
+  );
+}
+
+function readCachedEntries(
+  db: DatabaseSync,
+  targetFolder: string,
+  options: BrowseFolderOptions,
+  mode: "normal" | "degraded-read-only"
+): RootEntries {
   const folderRows = db
     .prepare("SELECT name, path FROM folders WHERE parent_path = ? AND is_missing = 0 ORDER BY name COLLATE NOCASE ASC")
     .all(targetFolder);
@@ -208,7 +223,7 @@ function readCachedEntries(db: DatabaseSync, targetFolder: string, options: Brow
     ? toCursor(Number(visibleRows[visibleRows.length - 1].modified_ms), String(visibleRows[visibleRows.length - 1].path))
     : null;
 
-  return { folders: folderEntries, media, nextCursor };
+  return { folders: folderEntries, media, nextCursor, mode };
 }
 
 async function discoverAndCache(
@@ -279,7 +294,7 @@ async function discoverAndCache(
     }
   }
 
-  return readCachedEntries(db, targetFolder, options);
+  return readCachedEntries(db, targetFolder, options, "normal");
 }
 
 export async function browseFolder(options: BrowseFolderOptions): Promise<RootEntries> {
@@ -294,7 +309,14 @@ export async function browseFolder(options: BrowseFolderOptions): Promise<RootEn
 
       refreshInFlight.add(targetFolder);
       try {
-        return await discoverAndCache(db, options.mediaRoot, targetFolder, options, true);
+        try {
+          return await discoverAndCache(db, options.mediaRoot, targetFolder, options, true);
+        } catch (error) {
+          if (isStorageUnavailableError(error)) {
+            throw new Error("Media root unavailable. Refresh is disabled in degraded read-only mode.");
+          }
+          throw error;
+        }
       } finally {
         refreshInFlight.delete(targetFolder);
       }
@@ -305,10 +327,28 @@ export async function browseFolder(options: BrowseFolderOptions): Promise<RootEn
       .get(targetFolder);
 
     if (folderRow && Number(folderRow.is_scanned) === 1) {
-      return readCachedEntries(db, targetFolder, options);
+      try {
+        await stat(targetFolder);
+        return readCachedEntries(db, targetFolder, options, "normal");
+      } catch (error) {
+        if (isStorageUnavailableError(error)) {
+          return readCachedEntries(db, targetFolder, options, "degraded-read-only");
+        }
+        throw error;
+      }
     }
 
-    return await discoverAndCache(db, options.mediaRoot, targetFolder, options, false);
+    try {
+      return await discoverAndCache(db, options.mediaRoot, targetFolder, options, false);
+    } catch (error) {
+      if (isStorageUnavailableError(error) && folderRow && Number(folderRow.is_scanned) === 1) {
+        return readCachedEntries(db, targetFolder, options, "degraded-read-only");
+      }
+      if (isStorageUnavailableError(error)) {
+        throw new Error("Media root unavailable and folder is not cached.");
+      }
+      throw error;
+    }
   } finally {
     db.close();
   }

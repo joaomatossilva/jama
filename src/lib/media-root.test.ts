@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { resolveMediaRoot } from "./media-root";
+import { resolveConfiguredMediaRoot, resolveMediaRoot } from "./media-root";
 
 const tempDirs: string[] = [];
 
@@ -42,5 +42,11 @@ describe("resolveMediaRoot", () => {
   it("accepts a valid absolute existing directory", async () => {
     const mediaRoot = await createTempDir("media-root");
     expect(resolveMediaRoot({ MEDIA_ROOT: mediaRoot })).toBe(path.resolve(mediaRoot));
+  });
+
+  it("returns configured absolute root even when currently unavailable", async () => {
+    const mediaRoot = await createTempDir("media-root");
+    await rm(path.dirname(mediaRoot), { recursive: true, force: true });
+    expect(resolveConfiguredMediaRoot({ MEDIA_ROOT: mediaRoot })).toBe(path.resolve(mediaRoot));
   });
 });

@@ -2,7 +2,7 @@ import path from "node:path";
 import Link from "next/link";
 
 import { buildLightboxScope } from "@/lib/lightbox-scope";
-import { resolveMediaRoot } from "@/lib/media-root";
+import { resolveConfiguredMediaRoot } from "@/lib/media-root";
 import { browseFolder } from "@/lib/root-browser";
 
 export const dynamic = "force-dynamic";
@@ -36,7 +36,7 @@ export default async function HomePage({
     ? resolvedSearchParams.refresh[0]
     : resolvedSearchParams.refresh;
 
-  const mediaRoot = resolveMediaRoot();
+  const mediaRoot = resolveConfiguredMediaRoot();
   const relativeFolder = rawFolder?.trim();
   const currentFolder = relativeFolder ? path.resolve(mediaRoot, relativeFolder) : mediaRoot;
   let refreshNotice: string | null = null;
@@ -61,6 +61,14 @@ export default async function HomePage({
         pageSize: MEDIA_PAGE_SIZE
       });
       refreshNotice = "Refresh already running for this folder.";
+    } else if (rawRefresh === "1" && error instanceof Error && /degraded read-only mode|unavailable/i.test(error.message)) {
+      entries = await browseFolder({
+        mediaRoot,
+        folderPath: currentFolder,
+        cursor: rawCursor,
+        pageSize: MEDIA_PAGE_SIZE
+      });
+      refreshNotice = "Refresh unavailable: Jama is in degraded read-only mode.";
     } else {
       throw error;
     }
@@ -129,6 +137,7 @@ export default async function HomePage({
         </Link>
       </p>
       {refreshNotice ? <p>{refreshNotice}</p> : null}
+      {entries.mode === "degraded-read-only" ? <p>Degraded read-only mode: serving cached metadata and derivatives.</p> : null}
 
       <section>
         <h2>Folders</h2>

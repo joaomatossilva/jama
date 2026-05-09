@@ -1,6 +1,6 @@
 import path from "node:path";
 
-import { resolveMediaRoot } from "../../../../lib/media-root";
+import { resolveConfiguredMediaRoot } from "../../../../lib/media-root";
 import { getPhotoDerivative, type PhotoDerivativeKind } from "../../../../lib/photo-delivery";
 
 function toSourcePath(mediaRoot: string, relativePath: string): string {
@@ -21,7 +21,7 @@ export async function GET(request: Request): Promise<Response> {
       return new Response("Invalid derivative kind", { status: 400 });
     }
 
-    const mediaRoot = resolveMediaRoot();
+    const mediaRoot = resolveConfiguredMediaRoot();
     const payload = await getPhotoDerivative({
       mediaRoot,
       sourcePath: toSourcePath(mediaRoot, relativePath),
@@ -37,7 +37,8 @@ export async function GET(request: Request): Promise<Response> {
     });
   } catch (error) {
     if (error instanceof Error) {
-      return new Response(error.message, { status: 400 });
+      const status = /degraded read-only mode|unavailable/i.test(error.message) ? 503 : 400;
+      return new Response(error.message, { status });
     }
 
     return new Response("Invalid request", { status: 400 });

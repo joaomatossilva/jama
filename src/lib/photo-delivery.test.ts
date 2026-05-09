@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import sharp from "sharp";
 
-import { getPhotoDerivative } from "./photo-delivery";
+import { getOriginalPhoto, getPhotoDerivative } from "./photo-delivery";
 
 const tempDirs: string[] = [];
 
@@ -73,5 +73,53 @@ describe("getPhotoDerivative", () => {
     } finally {
       db.close();
     }
+  });
+
+  it("serves cached derivatives in degraded mode and fails original-photo reads explicitly", async () => {
+    const mediaRoot = await createTempDir("jama-photo-root-");
+    const derivativeRoot = await createTempDir("jama-derivative-root-");
+    const metadataRoot = await createTempDir("jama-metadata-root-");
+    const dbPath = path.join(metadataRoot, "metadata.sqlite");
+    const sourcePath = path.join(mediaRoot, "portrait.jpg");
+
+    await writeFile(
+      sourcePath,
+      await sharp({
+        create: {
+          width: 16,
+          height: 16,
+          channels: 3,
+          background: { r: 40, g: 40, b: 220 }
+        }
+      })
+        .jpeg()
+        .toBuffer()
+    );
+
+    const cached = await getPhotoDerivative({
+      mediaRoot,
+      sourcePath,
+      kind: "display",
+      derivativeRoot,
+      databasePath: dbPath
+    });
+    await rm(sourcePath, { force: true });
+
+    const degraded = await getPhotoDerivative({
+      mediaRoot,
+      sourcePath,
+      kind: "display",
+      derivativeRoot,
+      databasePath: dbPath
+    });
+    expect(degraded.derivativePath).toBe(cached.derivativePath);
+    expect(degraded.buffer.length).toBeGreaterThan(0);
+
+    await expect(
+      getOriginalPhoto({
+        mediaRoot,
+        sourcePath
+      })
+    ).rejects.toThrowError(/degraded read-only mode/i);
   });
 });

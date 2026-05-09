@@ -113,4 +113,48 @@ describe("photo routes", () => {
     );
     expect(invalidResponse.status).toBe(400);
   });
+
+  it("serves cached derivatives in degraded mode and fails original media access explicitly", async () => {
+    const mediaRoot = await createTempDir("jama-route-root-");
+    process.env.MEDIA_ROOT = mediaRoot;
+
+    const photoPath = path.join(mediaRoot, "photo.jpg");
+    await writeFile(
+      photoPath,
+      await sharp({
+        create: {
+          width: 12,
+          height: 12,
+          channels: 3,
+          background: { r: 120, g: 20, b: 90 }
+        }
+      })
+        .jpeg()
+        .toBuffer()
+    );
+    const videoPath = path.join(mediaRoot, "clip.mp4");
+    await writeFile(videoPath, Buffer.from("0123456789", "utf8"));
+
+    const warmDerivative = await getDerivative(
+      new Request("http://localhost/api/photos/derivative?path=photo.jpg&kind=thumbnail")
+    );
+    expect(warmDerivative.status).toBe(200);
+
+    await rm(mediaRoot, { recursive: true, force: true });
+
+    const degradedDerivative = await getDerivative(
+      new Request("http://localhost/api/photos/derivative?path=photo.jpg&kind=thumbnail")
+    );
+    expect(degradedDerivative.status).toBe(200);
+
+    const degradedPhotoOriginal = await getOriginal(
+      new Request("http://localhost/api/photos/original?path=photo.jpg")
+    );
+    expect(degradedPhotoOriginal.status).toBe(503);
+
+    const degradedVideoOriginal = await getVideo(
+      new Request("http://localhost/api/videos/original?path=clip.mp4")
+    );
+    expect(degradedVideoOriginal.status).toBe(503);
+  });
 });

@@ -241,4 +241,37 @@ describe("browseFolder", () => {
     expect(secondResult.status).toBe("rejected");
     expect(secondResult.status === "rejected" ? String(secondResult.reason) : "").toMatch(/already running/i);
   });
+
+  it("falls back to cached metadata in degraded read-only mode when media root is unavailable", async () => {
+    const root = await createMediaRoot();
+    const dbPath = await createCacheDbPath();
+    await writeFile(path.join(root, "cached.jpg"), "x");
+
+    const initial = await browseFolder({
+      mediaRoot: root,
+      folderPath: root,
+      databasePath: dbPath
+    });
+    expect(initial.mode).toBe("normal");
+    expect(initial.media.map((item) => item.name)).toEqual(["cached.jpg"]);
+
+    await rm(root, { recursive: true, force: true });
+
+    const degraded = await browseFolder({
+      mediaRoot: root,
+      folderPath: root,
+      databasePath: dbPath
+    });
+    expect(degraded.mode).toBe("degraded-read-only");
+    expect(degraded.media.map((item) => item.name)).toEqual(["cached.jpg"]);
+
+    await expect(
+      browseFolder({
+        mediaRoot: root,
+        folderPath: root,
+        databasePath: dbPath,
+        refresh: true
+      })
+    ).rejects.toThrowError(/degraded read-only mode/i);
+  });
 });

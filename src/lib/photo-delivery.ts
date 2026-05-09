@@ -33,6 +33,15 @@ export type PhotoDerivativePayload = PhotoPayload & {
   kind: PhotoDerivativeKind;
 };
 
+function isStorageUnavailableError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error.code === "ENOENT" || error.code === "ENOTDIR" || error.code === "EACCES" || error.code === "EPERM")
+  );
+}
+
 function ensurePhotoPath(mediaRoot: string, sourcePath: string): string {
   const resolvedRoot = path.resolve(mediaRoot);
   const resolvedSource = path.resolve(sourcePath);
@@ -81,29 +90,59 @@ export async function getPhotoDerivative(options: PhotoDerivativeOptions): Promi
   const sourcePath = ensurePhotoPath(options.mediaRoot, options.sourcePath);
   const databasePath = options.databasePath ?? DEFAULT_DATABASE_PATH;
   const derivativeRoot = options.derivativeRoot ?? DEFAULT_DERIVATIVE_ROOT;
-  const sourceStats = await stat(sourcePath);
-  const sourceMtimeMs = Math.trunc(sourceStats.mtimeMs);
-  const derivativePath = derivativeTargetPath(derivativeRoot, sourcePath, sourceMtimeMs, options.kind);
 
   mkdirSync(path.dirname(databasePath), { recursive: true });
-  mkdirSync(path.dirname(derivativePath), { recursive: true });
 
   const db = new DatabaseSync(databasePath);
   ensureDerivativeTable(db);
 
   try {
     const row = db
-      .prepare("SELECT derivative_path, source_mtime_ms FROM derivatives WHERE source_path = ? AND kind = ?")
+      .prepare("SELECT derivative_path, source_mtime_ms FROM derivatives WHERE source_path = ? AND kind = ? LIMIT 1")
       .get(sourcePath, options.kind);
+
+    let sourceMtimeMs: number;
+    try {
+      const sourceStats = await stat(sourcePath);
+      sourceMtimeMs = Math.trunc(sourceStats.mtimeMs);
+    } catch (error) {
+      if (isStorageUnavailableError(error) && row) {
+        const cachedPath = String(row.derivative_path);
+        try {
+          const cachedBuffer = await readFile(cachedPath);
+          return {
+            kind: options.kind,
+            sourcePath,
+            derivativePath: cachedPath,
+            contentType: "image/jpeg",
+            buffer: cachedBuffer
+          };
+        } catch {
+          throw new Error("Media root unavailable and derivative is not cached.");
+        }
+      }
+      if (isStorageUnavailableError(error)) {
+        throw new Error("Media root unavailable and derivative is not cached.");
+      }
+      throw error;
+    }
+
+    const derivativePath = derivativeTargetPath(derivativeRoot, sourcePath, sourceMtimeMs, options.kind);
+    mkdirSync(path.dirname(derivativePath), { recursive: true });
+
     if (row && String(row.derivative_path) === derivativePath && Number(row.source_mtime_ms) === sourceMtimeMs) {
-      const existingBuffer = await readFile(derivativePath);
-      return {
-        kind: options.kind,
-        sourcePath,
-        derivativePath,
-        contentType: "image/jpeg",
-        buffer: existingBuffer
-      };
+      try {
+        const existingBuffer = await readFile(derivativePath);
+        return {
+          kind: options.kind,
+          sourcePath,
+          derivativePath,
+          contentType: "image/jpeg",
+          buffer: existingBuffer
+        };
+      } catch {
+        // Regenerate derivative when metadata exists but file is missing.
+      }
     }
 
     const width = derivativeWidth(options.kind);
@@ -152,7 +191,15 @@ export async function getPhotoDerivative(options: PhotoDerivativeOptions): Promi
 
 export async function getOriginalPhoto(options: PhotoDeliveryOptions): Promise<PhotoPayload> {
   const sourcePath = ensurePhotoPath(options.mediaRoot, options.sourcePath);
-  const buffer = await readFile(sourcePath);
+  let buffer: Buffer;
+  try {
+    buffer = await readFile(sourcePath);
+  } catch (error) {
+    if (isStorageUnavailableError(error)) {
+      throw new Error("Original photo unavailable in degraded read-only mode.");
+    }
+    throw error;
+  }
   return {
     sourcePath,
     contentType: "image/jpeg",

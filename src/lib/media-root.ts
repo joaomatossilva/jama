@@ -9,7 +9,7 @@ function buildError(message: string): Error {
   return new Error(`[Jama config] ${message}`);
 }
 
-export function resolveMediaRoot(env: MediaRootEnv | NodeJS.ProcessEnv = process.env): string {
+export function resolveConfiguredMediaRoot(env: MediaRootEnv | NodeJS.ProcessEnv = process.env): string {
   const configured = env.MEDIA_ROOT?.trim();
   if (!configured) {
     throw buildError("MEDIA_ROOT is required.");
@@ -23,6 +23,12 @@ export function resolveMediaRoot(env: MediaRootEnv | NodeJS.ProcessEnv = process
   if (resolved === path.parse(resolved).root) {
     throw buildError(`MEDIA_ROOT is unsafe. Filesystem root is not allowed: ${resolved}`);
   }
+
+  return resolved;
+}
+
+export function resolveMediaRoot(env: MediaRootEnv | NodeJS.ProcessEnv = process.env): string {
+  const resolved = resolveConfiguredMediaRoot(env);
 
   let stats;
   try {
