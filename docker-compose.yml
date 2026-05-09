@@ -1,0 +1,21 @@
+services:
+  jama:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: jama:latest
+    container_name: jama
+    environment:
+      NODE_ENV: production
+      MEDIA_ROOT: /media
+    ports:
+      - "3000:3000"
+    volumes:
+      - type: bind
+        source: ${DATA_ROOT_HOST:-./data}
+        target: /app/data
+      - type: bind
+        source: ${MEDIA_ROOT_HOST:?Set MEDIA_ROOT_HOST to an absolute media directory path}
+        target: /media
+        read_only: true
+    restart: unless-stopped
