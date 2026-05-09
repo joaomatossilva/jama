@@ -1,5 +1,5 @@
 import { mkdirSync } from "node:fs";
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
@@ -8,6 +8,15 @@ import sharp from "sharp";
 const PHOTO_EXTENSIONS = new Set([".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif"]);
 const DEFAULT_DATABASE_PATH = path.join(process.cwd(), "data", "metadata.sqlite");
 const DEFAULT_DERIVATIVE_ROOT = path.join(process.cwd(), "data", "derivatives");
+const DEFAULT_DERIVATIVE_MAX_WORKERS = 2;
+const DEFAULT_DERIVATIVE_MAX_QUEUE = 32;
+const DEFAULT_DERIVATIVE_CACHE_MAX_BYTES = 512 * 1024 * 1024;
+const MAX_DERIVATIVE_MAX_WORKERS = 16;
+const MAX_DERIVATIVE_MAX_QUEUE = 1024;
+const MAX_DERIVATIVE_CACHE_MAX_BYTES = 1024 * 1024 * 1024 * 1024;
+const inFlightDerivativeWork = new Map<string, Promise<PhotoDerivativePayload>>();
+const derivativeWorkQueue: Array<() => void> = [];
+let activeDerivativeWorkers = 0;
 
 export type PhotoDerivativeKind = "thumbnail" | "display";
 
@@ -32,6 +41,73 @@ export type PhotoDerivativePayload = PhotoPayload & {
   derivativePath: string;
   kind: PhotoDerivativeKind;
 };
+
+function readPositiveIntegerEnv(envName: string, fallback: number, maxValue: number): number {
+  const raw = process.env[envName]?.trim();
+  if (!raw) {
+    return fallback;
+  }
+
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 1) {
+    return fallback;
+  }
+
+  return Math.min(Math.trunc(value), maxValue);
+}
+
+function derivativeMaxWorkers(): number {
+  return readPositiveIntegerEnv("JAMA_DERIVATIVE_MAX_WORKERS", DEFAULT_DERIVATIVE_MAX_WORKERS, MAX_DERIVATIVE_MAX_WORKERS);
+}
+
+function derivativeMaxQueue(): number {
+  return readPositiveIntegerEnv("JAMA_DERIVATIVE_MAX_QUEUE", DEFAULT_DERIVATIVE_MAX_QUEUE, MAX_DERIVATIVE_MAX_QUEUE);
+}
+
+function derivativeCacheMaxBytes(): number {
+  return readPositiveIntegerEnv(
+    "JAMA_DERIVATIVE_CACHE_MAX_BYTES",
+    DEFAULT_DERIVATIVE_CACHE_MAX_BYTES,
+    MAX_DERIVATIVE_CACHE_MAX_BYTES
+  );
+}
+
+function pumpDerivativeWorkQueue(): void {
+  const maxWorkers = derivativeMaxWorkers();
+  while (activeDerivativeWorkers < maxWorkers && derivativeWorkQueue.length > 0) {
+    const next = derivativeWorkQueue.shift();
+    if (!next) {
+      break;
+    }
+    next();
+  }
+}
+
+function runBoundedDerivativeWork<T>(task: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const runTask = () => {
+      activeDerivativeWorkers += 1;
+      task()
+        .then(resolve, reject)
+        .finally(() => {
+          activeDerivativeWorkers -= 1;
+          pumpDerivativeWorkQueue();
+        });
+    };
+
+    if (activeDerivativeWorkers < derivativeMaxWorkers()) {
+      runTask();
+      return;
+    }
+
+    if (derivativeWorkQueue.length >= derivativeMaxQueue()) {
+      reject(new Error("Derivative generation backpressure active: queue is full."));
+      return;
+    }
+
+    derivativeWorkQueue.push(runTask);
+  });
+}
 
 function isStorageUnavailableError(error: unknown): boolean {
   return (
@@ -69,10 +145,22 @@ function ensureDerivativeTable(db: DatabaseSync): void {
       mime_type TEXT NOT NULL,
       width INTEGER NOT NULL,
       height INTEGER NOT NULL,
+      byte_size INTEGER NOT NULL DEFAULT 0,
+      last_accessed_at TEXT NOT NULL DEFAULT '',
       updated_at TEXT NOT NULL,
       PRIMARY KEY (source_path, kind)
     );
   `);
+
+  const columns = db.prepare("PRAGMA table_info(derivatives)").all();
+  const hasByteSize = columns.some((column) => String(column.name) === "byte_size");
+  if (!hasByteSize) {
+    db.exec("ALTER TABLE derivatives ADD COLUMN byte_size INTEGER NOT NULL DEFAULT 0;");
+  }
+  const hasLastAccessedAt = columns.some((column) => String(column.name) === "last_accessed_at");
+  if (!hasLastAccessedAt) {
+    db.exec("ALTER TABLE derivatives ADD COLUMN last_accessed_at TEXT NOT NULL DEFAULT '';");
+  }
 }
 
 function derivativeWidth(kind: PhotoDerivativeKind): number {
@@ -84,6 +172,47 @@ function derivativeTargetPath(derivativeRoot: string, sourcePath: string, source
     .update(`${sourcePath}:${sourceMtimeMs}:${kind}`)
     .digest("hex");
   return path.join(derivativeRoot, kind, `${hash}.jpg`);
+}
+
+function touchDerivativeAccess(db: DatabaseSync, sourcePath: string, kind: PhotoDerivativeKind): void {
+  db.prepare("UPDATE derivatives SET last_accessed_at = ? WHERE source_path = ? AND kind = ?").run(
+    new Date().toISOString(),
+    sourcePath,
+    kind
+  );
+}
+
+async function enforceDerivativeCacheLimit(db: DatabaseSync, maxBytes: number): Promise<void> {
+  if (maxBytes < 1) {
+    return;
+  }
+
+  const totalRow = db.prepare("SELECT COALESCE(SUM(byte_size), 0) AS total_bytes FROM derivatives").get();
+  let totalBytes = Number(totalRow?.total_bytes ?? 0);
+  if (totalBytes <= maxBytes) {
+    return;
+  }
+
+  const lruRows = db
+    .prepare(
+      `
+        SELECT source_path, kind, derivative_path, byte_size
+        FROM derivatives
+        ORDER BY last_accessed_at ASC, updated_at ASC
+      `
+    )
+    .all();
+  for (const row of lruRows) {
+    if (totalBytes <= maxBytes) {
+      break;
+    }
+
+    const derivativePath = String(row.derivative_path);
+    const byteSize = Number(row.byte_size ?? 0);
+    await rm(derivativePath, { force: true });
+    db.prepare("DELETE FROM derivatives WHERE source_path = ? AND kind = ?").run(String(row.source_path), String(row.kind));
+    totalBytes = Math.max(0, totalBytes - Math.max(0, byteSize));
+  }
 }
 
 export async function getPhotoDerivative(options: PhotoDerivativeOptions): Promise<PhotoDerivativePayload> {
@@ -110,6 +239,7 @@ export async function getPhotoDerivative(options: PhotoDerivativeOptions): Promi
         const cachedPath = String(row.derivative_path);
         try {
           const cachedBuffer = await readFile(cachedPath);
+          touchDerivativeAccess(db, sourcePath, options.kind);
           return {
             kind: options.kind,
             sourcePath,
@@ -133,6 +263,7 @@ export async function getPhotoDerivative(options: PhotoDerivativeOptions): Promi
     if (row && String(row.derivative_path) === derivativePath && Number(row.source_mtime_ms) === sourceMtimeMs) {
       try {
         const existingBuffer = await readFile(derivativePath);
+        touchDerivativeAccess(db, sourcePath, options.kind);
         return {
           kind: options.kind,
           sourcePath,
@@ -145,45 +276,77 @@ export async function getPhotoDerivative(options: PhotoDerivativeOptions): Promi
       }
     }
 
-    const width = derivativeWidth(options.kind);
-    const derivativeBuffer = await sharp(sourcePath)
-      .rotate()
-      .resize({ width, fit: "inside", withoutEnlargement: true })
-      .jpeg({ quality: options.kind === "thumbnail" ? 75 : 85 })
-      .toBuffer();
-    await writeFile(derivativePath, derivativeBuffer);
+    const workKey = `${sourcePath}:${sourceMtimeMs}:${options.kind}`;
+    const existingWork = inFlightDerivativeWork.get(workKey);
+    if (existingWork) {
+      return await existingWork;
+    }
 
-    const metadata = await sharp(derivativeBuffer).metadata();
-    db.prepare(
-      `
-        INSERT INTO derivatives(source_path, kind, derivative_path, source_mtime_ms, mime_type, width, height, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(source_path, kind) DO UPDATE SET
-          derivative_path = excluded.derivative_path,
-          source_mtime_ms = excluded.source_mtime_ms,
-          mime_type = excluded.mime_type,
-          width = excluded.width,
-          height = excluded.height,
-          updated_at = excluded.updated_at
-      `
-    ).run(
-      sourcePath,
-      options.kind,
-      derivativePath,
-      sourceMtimeMs,
-      "image/jpeg",
-      metadata.width ?? 0,
-      metadata.height ?? 0,
-      new Date().toISOString()
-    );
+    const workPromise = runBoundedDerivativeWork(async () => {
+      const width = derivativeWidth(options.kind);
+      const derivativeBuffer = await sharp(sourcePath)
+        .rotate()
+        .resize({ width, fit: "inside", withoutEnlargement: true })
+        .jpeg({ quality: options.kind === "thumbnail" ? 75 : 85 })
+        .toBuffer();
+      await writeFile(derivativePath, derivativeBuffer);
 
-    return {
-      kind: options.kind,
-      sourcePath,
-      derivativePath,
-      contentType: "image/jpeg",
-      buffer: derivativeBuffer
-    };
+      const metadata = await sharp(derivativeBuffer).metadata();
+      db.prepare(
+        `
+          INSERT INTO derivatives(
+            source_path,
+            kind,
+            derivative_path,
+            source_mtime_ms,
+            mime_type,
+            width,
+            height,
+            byte_size,
+            last_accessed_at,
+            updated_at
+          )
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(source_path, kind) DO UPDATE SET
+            derivative_path = excluded.derivative_path,
+            source_mtime_ms = excluded.source_mtime_ms,
+            mime_type = excluded.mime_type,
+            width = excluded.width,
+            height = excluded.height,
+            byte_size = excluded.byte_size,
+            last_accessed_at = excluded.last_accessed_at,
+            updated_at = excluded.updated_at
+        `
+      ).run(
+        sourcePath,
+        options.kind,
+        derivativePath,
+        sourceMtimeMs,
+        "image/jpeg",
+        metadata.width ?? 0,
+        metadata.height ?? 0,
+        derivativeBuffer.length,
+        new Date().toISOString(),
+        new Date().toISOString()
+      );
+      await enforceDerivativeCacheLimit(db, derivativeCacheMaxBytes());
+
+      return {
+        kind: options.kind,
+        sourcePath,
+        derivativePath,
+        contentType: "image/jpeg" as const,
+        buffer: derivativeBuffer
+      };
+    });
+    inFlightDerivativeWork.set(workKey, workPromise);
+    try {
+      return await workPromise;
+    } finally {
+      if (inFlightDerivativeWork.get(workKey) === workPromise) {
+        inFlightDerivativeWork.delete(workKey);
+      }
+    }
   } finally {
     db.close();
   }
