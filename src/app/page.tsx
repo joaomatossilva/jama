@@ -8,6 +8,7 @@ import { browseFolder } from "@/lib/root-browser";
 export const dynamic = "force-dynamic";
 const MEDIA_PAGE_SIZE = 2;
 const PHOTO_NAME_PATTERN = /\.(jpe?g|png|webp|gif|avif)$/i;
+const VIDEO_NAME_PATTERN = /\.(mp4|mov|m4v|webm|mkv)$/i;
 
 type HomePageSearchParams = {
   folder?: string | string[];
@@ -100,6 +101,10 @@ export default async function HomePage({
     return `/api/photos/original?path=${encodeURIComponent(relativeMediaPath)}`;
   }
 
+  function buildVideoSrc(relativeMediaPath: string): string {
+    return `/api/videos/original?path=${encodeURIComponent(relativeMediaPath)}`;
+  }
+
   const lightboxScope = rawLightbox
     ? buildLightboxScope(entries.media, path.resolve(mediaRoot, rawLightbox))
     : null;
@@ -165,7 +170,10 @@ export default async function HomePage({
                     {media.name}
                   </>
                 ) : (
-                  media.name
+                  <>
+                    {media.name}
+                    {VIDEO_NAME_PATTERN.test(media.name) && media.isPreviewable ? " (video)" : ""}
+                  </>
                 )}
                 {media.isPreviewable ? (
                   <>
@@ -219,6 +227,11 @@ export default async function HomePage({
           {PHOTO_NAME_PATTERN.test(lightboxScope.current.name) ? (
             <p>
               <a href={buildOriginalSrc(toRelativeMediaPath(lightboxScope.current.path))}>Open original image</a>
+            </p>
+          ) : null}
+          {VIDEO_NAME_PATTERN.test(lightboxScope.current.name) ? (
+            <p>
+              <video controls preload="metadata" src={buildVideoSrc(toRelativeMediaPath(lightboxScope.current.path))} />
             </p>
           ) : null}
           <p>

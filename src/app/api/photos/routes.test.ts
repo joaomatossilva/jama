@@ -6,6 +6,7 @@ import sharp from "sharp";
 
 import { GET as getDerivative } from "./derivative/route";
 import { GET as getOriginal } from "./original/route";
+import { GET as getVideo } from "../videos/original/route";
 
 const tempDirs: string[] = [];
 const previousMediaRoot = process.env.MEDIA_ROOT;
@@ -82,5 +83,34 @@ describe("photo routes", () => {
     );
     expect(validResponse.status).toBe(200);
     expect(validResponse.headers.get("content-type")).toContain("image/jpeg");
+  });
+
+  it("streams supported videos through validated endpoints with range support", async () => {
+    const mediaRoot = await createTempDir("jama-route-root-");
+    process.env.MEDIA_ROOT = mediaRoot;
+    const videoPath = path.join(mediaRoot, "clip.mp4");
+    const videoBytes = Buffer.from("0123456789abcdef", "utf8");
+    await writeFile(videoPath, videoBytes);
+
+    const fullResponse = await getVideo(
+      new Request("http://localhost/api/videos/original?path=clip.mp4")
+    );
+    expect(fullResponse.status).toBe(200);
+    expect(fullResponse.headers.get("accept-ranges")).toBe("bytes");
+    expect(fullResponse.headers.get("content-length")).toBe(String(videoBytes.length));
+
+    const rangedResponse = await getVideo(
+      new Request("http://localhost/api/videos/original?path=clip.mp4", {
+        headers: { range: "bytes=5-9" }
+      })
+    );
+    expect(rangedResponse.status).toBe(206);
+    expect(rangedResponse.headers.get("content-range")).toBe(`bytes 5-9/${videoBytes.length}`);
+    expect(Buffer.from(await rangedResponse.arrayBuffer()).toString("utf8")).toBe("56789");
+
+    const invalidResponse = await getVideo(
+      new Request("http://localhost/api/videos/original?path=../secrets.mp4")
+    );
+    expect(invalidResponse.status).toBe(400);
   });
 });
