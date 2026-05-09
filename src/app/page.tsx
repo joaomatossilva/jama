@@ -2,14 +2,44 @@ import path from "node:path";
 import Link from "next/link";
 
 import { InfiniteScrollLink } from "./infinite-scroll-link";
+import { LightboxGestureNav } from "./lightbox-gesture-nav";
 import { buildLightboxScope } from "@/lib/lightbox-scope";
 import { resolveConfiguredMediaRoot } from "@/lib/media-root";
-import { browseFolder } from "@/lib/root-browser";
+import { browseFolder, type RootMediaEntry } from "@/lib/root-browser";
 
 export const dynamic = "force-dynamic";
 const MEDIA_PAGE_SIZE = 2;
+const LIGHTBOX_THUMBNAIL_WINDOW_SIZE = 9;
 const PHOTO_NAME_PATTERN = /\.(jpe?g|png|webp|gif|avif)$/i;
 const VIDEO_NAME_PATTERN = /\.(mp4|mov|m4v|webm|mkv)$/i;
+
+function buildLightboxThumbnailWindow(
+  mediaItems: RootMediaEntry[],
+  currentPath: string,
+  windowSize: number
+): { items: RootMediaEntry[]; beforeCount: number; afterCount: number } {
+  const previewableItems = mediaItems.filter((item) => item.isPreviewable);
+  const currentIndex = previewableItems.findIndex((item) => item.path === currentPath);
+
+  if (currentIndex === -1) {
+    return {
+      items: previewableItems.slice(0, windowSize),
+      beforeCount: 0,
+      afterCount: Math.max(0, previewableItems.length - windowSize)
+    };
+  }
+
+  const half = Math.floor(windowSize / 2);
+  let start = Math.max(0, currentIndex - half);
+  let end = Math.min(previewableItems.length, start + windowSize);
+  start = Math.max(0, end - windowSize);
+
+  return {
+    items: previewableItems.slice(start, end),
+    beforeCount: start,
+    afterCount: previewableItems.length - end
+  };
+}
 
 type HomePageSearchParams = {
   folder?: string | string[];
@@ -102,6 +132,7 @@ export default async function HomePage({
     media: pages.flatMap((page) => page.media),
     nextCursor: lastPage.nextCursor
   };
+  const isDegradedReadOnly = entries.mode === "degraded-read-only";
   const rootLabel = path.basename(mediaRoot) || mediaRoot;
   const currentLabel = path.basename(currentFolder) || currentFolder;
   const relativeCurrentFolder = path.relative(mediaRoot, currentFolder).replaceAll("\\", "/");
@@ -145,6 +176,29 @@ export default async function HomePage({
   const lightboxScope = rawLightbox
     ? buildLightboxScope(entries.media, path.resolve(mediaRoot, rawLightbox))
     : null;
+  const lightboxThumbnailWindow = lightboxScope?.current
+    ? buildLightboxThumbnailWindow(lightboxScope.items, lightboxScope.current.path, LIGHTBOX_THUMBNAIL_WINDOW_SIZE)
+    : null;
+  const lightboxPreviousHref = lightboxScope?.previous
+    ? buildHref({
+        folder: currentFolderParam,
+        cursor: targetCursor,
+        lightbox: toRelativeMediaPath(lightboxScope.previous.path)
+      })
+    : undefined;
+  const lightboxNextHref = lightboxScope?.next
+    ? buildHref({
+        folder: currentFolderParam,
+        cursor: targetCursor,
+        lightbox: toRelativeMediaPath(lightboxScope.next.path)
+      })
+    : lightboxScope?.current && entries.nextCursor
+      ? buildHref({
+          folder: currentFolderParam,
+          cursor: entries.nextCursor,
+          lightbox: toRelativeMediaPath(lightboxScope.current.path)
+        })
+      : undefined;
 
   return (
     <main className="min-h-screen bg-zinc-950 px-4 py-6 text-zinc-100 sm:px-6 lg:px-8">
@@ -159,6 +213,7 @@ export default async function HomePage({
           {currentFolder !== mediaRoot ? <Link href="/">Back to root</Link> : null}
           <p>
             <Link
+              className="inline-flex min-h-10 min-w-32 items-center justify-center rounded-md border border-zinc-700 px-3 py-2 text-sm motion-safe:transition motion-reduce:transition-none"
               href={buildHref({
                 folder: currentFolderParam,
                 refresh: "1"
@@ -168,7 +223,17 @@ export default async function HomePage({
             </Link>
           </p>
           {refreshNotice ? <p>{refreshNotice}</p> : null}
-          {entries.mode === "degraded-read-only" ? <p>Degraded read-only mode: serving cached metadata and derivatives.</p> : null}
+          {isDegradedReadOnly ? (
+            <div
+              data-read-only-banner="true"
+              role="status"
+              aria-live="polite"
+              className="rounded-lg border border-amber-700/70 bg-amber-950/40 px-3 py-2 text-sm text-amber-200"
+            >
+              <p>Degraded read-only mode: serving cached metadata and derivatives.</p>
+              <p>Refresh requests are disabled while Jama is in degraded read-only mode.</p>
+            </div>
+          ) : null}
         </header>
 
         <div className="grid gap-6 lg:grid-cols-[minmax(0,16rem)_minmax(0,1fr)]">
@@ -279,67 +344,120 @@ export default async function HomePage({
 
         {lightboxScope?.current ? (
           <section>
-            <h2>Lightbox</h2>
-            <p>{lightboxScope.current.name}</p>
-            {PHOTO_NAME_PATTERN.test(lightboxScope.current.name) ? (
-              <p>
-                <img
-                  src={buildDerivativeSrc(toRelativeMediaPath(lightboxScope.current.path), "display")}
-                  alt={lightboxScope.current.name}
-                  width={600}
-                  height={400}
-                />
-              </p>
-            ) : null}
-            {PHOTO_NAME_PATTERN.test(lightboxScope.current.name) ? (
-              <p>
-                <a href={buildOriginalSrc(toRelativeMediaPath(lightboxScope.current.path))}>Open original image</a>
-              </p>
-            ) : null}
-            {VIDEO_NAME_PATTERN.test(lightboxScope.current.name) ? (
-              <p>
-                <video controls preload="metadata" src={buildVideoSrc(toRelativeMediaPath(lightboxScope.current.path))} />
-              </p>
-            ) : null}
-            <p>
-              {lightboxScope.previous ? (
-                <Link
-                  href={buildHref({
-                     folder: currentFolderParam,
-                     cursor: targetCursor,
-                     lightbox: toRelativeMediaPath(lightboxScope.previous.path)
-                   })}
-                >
-                  Previous
-                </Link>
-              ) : (
-                "Previous"
-              )}{" "}
-              |{" "}
-              {lightboxScope.next ? (
-                <Link
-                  href={buildHref({
-                     folder: currentFolderParam,
-                     cursor: targetCursor,
-                     lightbox: toRelativeMediaPath(lightboxScope.next.path)
-                   })}
-                >
-                  Next
-                </Link>
-              ) : lightboxScope.current && entries.nextCursor ? (
-                <Link
-                  href={buildHref({
-                    folder: currentFolderParam,
-                    cursor: entries.nextCursor,
-                    lightbox: toRelativeMediaPath(lightboxScope.current.path)
-                  })}
-                >
-                  Next
-                </Link>
-              ) : (
-                "Next"
-              )}
-            </p>
+            <LightboxGestureNav previousHref={lightboxPreviousHref} nextHref={lightboxNextHref}>
+              <h2>Lightbox</h2>
+              <p>{lightboxScope.current.name}</p>
+              <p className="text-sm text-zinc-300">Swipe left or right on touch devices, or use arrow keys on desktop.</p>
+              {PHOTO_NAME_PATTERN.test(lightboxScope.current.name) ? (
+                <p>
+                  <img
+                    src={buildDerivativeSrc(toRelativeMediaPath(lightboxScope.current.path), "display")}
+                    alt={lightboxScope.current.name}
+                    width={600}
+                    height={400}
+                    className="rounded-lg motion-safe:transition motion-reduce:transition-none"
+                  />
+                </p>
+              ) : null}
+              {PHOTO_NAME_PATTERN.test(lightboxScope.current.name) ? (
+                <p>
+                  <a href={buildOriginalSrc(toRelativeMediaPath(lightboxScope.current.path))}>Open original image</a>
+                </p>
+              ) : null}
+              {VIDEO_NAME_PATTERN.test(lightboxScope.current.name) ? (
+                <p>
+                  <video controls preload="metadata" src={buildVideoSrc(toRelativeMediaPath(lightboxScope.current.path))} />
+                </p>
+              ) : null}
+              {lightboxThumbnailWindow ? (
+                <div data-lightbox-thumbnail-rail="true" className="overflow-x-auto">
+                  <ul className="flex min-w-max items-center gap-2">
+                    {lightboxThumbnailWindow.beforeCount > 0 ? (
+                      <li data-lightbox-thumbnail-virtual-start="true" className="text-xs text-zinc-400">
+                        +{lightboxThumbnailWindow.beforeCount} earlier
+                      </li>
+                    ) : null}
+                    {lightboxThumbnailWindow.items.map((item) => {
+                      const relativeThumbnailPath = toRelativeMediaPath(item.path);
+                      const isCurrentThumb = item.path === lightboxScope.current?.path;
+
+                      return (
+                        <li key={item.path}>
+                          <Link
+                            data-lightbox-thumb-link="true"
+                            data-lightbox-thumb-current={isCurrentThumb ? "true" : undefined}
+                            className="inline-flex rounded-md ring-offset-1 motion-safe:transition motion-reduce:transition-none"
+                            href={buildHref({
+                              folder: currentFolderParam,
+                              cursor: targetCursor,
+                              lightbox: relativeThumbnailPath
+                            })}
+                          >
+                            <img
+                              src={buildDerivativeSrc(relativeThumbnailPath, "thumbnail")}
+                              alt={item.name}
+                              width={96}
+                              height={64}
+                              loading="lazy"
+                              decoding="async"
+                              className="h-16 w-24 rounded-md object-cover"
+                            />
+                          </Link>
+                        </li>
+                      );
+                    })}
+                    {entries.nextCursor ? (
+                      <li>
+                        <Link
+                          data-lightbox-thumbnail-virtual-end="true"
+                          href={buildHref({
+                            folder: currentFolderParam,
+                            cursor: entries.nextCursor,
+                            lightbox: toRelativeMediaPath(lightboxScope.current.path)
+                          })}
+                        >
+                          Load more
+                        </Link>
+                      </li>
+                    ) : lightboxThumbnailWindow.afterCount > 0 ? (
+                      <li data-lightbox-thumbnail-virtual-end="true" className="text-xs text-zinc-400">
+                        +{lightboxThumbnailWindow.afterCount} later
+                      </li>
+                    ) : null}
+                  </ul>
+                </div>
+              ) : null}
+              <nav aria-label="Lightbox navigation" className="flex flex-wrap items-center gap-2">
+                {lightboxPreviousHref ? (
+                  <Link
+                    data-lightbox-control="previous"
+                    aria-keyshortcuts="ArrowLeft"
+                    className="inline-flex min-h-11 min-w-24 items-center justify-center rounded-md border border-zinc-700 px-3 py-2 text-sm motion-safe:transition motion-reduce:transition-none"
+                    href={lightboxPreviousHref}
+                  >
+                    Previous
+                  </Link>
+                ) : (
+                  <span className="inline-flex min-h-11 min-w-24 items-center justify-center rounded-md border border-zinc-800 px-3 py-2 text-sm text-zinc-500">
+                    Previous
+                  </span>
+                )}
+                {lightboxNextHref ? (
+                  <Link
+                    data-lightbox-control="next"
+                    aria-keyshortcuts="ArrowRight"
+                    className="inline-flex min-h-11 min-w-24 items-center justify-center rounded-md border border-zinc-700 px-3 py-2 text-sm motion-safe:transition motion-reduce:transition-none"
+                    href={lightboxNextHref}
+                  >
+                    Next
+                  </Link>
+                ) : (
+                  <span className="inline-flex min-h-11 min-w-24 items-center justify-center rounded-md border border-zinc-800 px-3 py-2 text-sm text-zinc-500">
+                    Next
+                  </span>
+                )}
+              </nav>
+            </LightboxGestureNav>
           </section>
         ) : null}
       </div>
