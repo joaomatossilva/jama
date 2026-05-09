@@ -118,56 +118,60 @@ export default async function HomePage({
     : null;
 
   return (
-    <main>
-      <h1>Jama</h1>
-      <p>Configured media root: {rootLabel}</p>
-      <p>{mediaRoot}</p>
-      <p>
-        Current folder: {currentLabel} ({currentFolder})
-      </p>
-      {currentFolder !== mediaRoot ? <Link href="/">Back to root</Link> : null}
-      <p>
-        <Link
-          href={buildHref({
-            folder: currentFolderParam,
-            refresh: "1"
-          })}
-        >
-          Refresh folder
-        </Link>
-      </p>
-      {refreshNotice ? <p>{refreshNotice}</p> : null}
-      {entries.mode === "degraded-read-only" ? <p>Degraded read-only mode: serving cached metadata and derivatives.</p> : null}
+    <main className="min-h-screen bg-zinc-950 px-4 py-6 text-zinc-100 sm:px-6 lg:px-8">
+      <div className="mx-auto w-full max-w-6xl space-y-6">
+        <header className="space-y-2">
+          <h1 className="text-3xl font-semibold tracking-tight">Jama</h1>
+          <p className="text-sm text-zinc-300">Configured media root: {rootLabel}</p>
+          <p className="text-sm text-zinc-300">{mediaRoot}</p>
+          <p className="text-sm text-zinc-300">
+            Current folder: {currentLabel} ({currentFolder})
+          </p>
+          {currentFolder !== mediaRoot ? <Link href="/">Back to root</Link> : null}
+          <p>
+            <Link
+              href={buildHref({
+                folder: currentFolderParam,
+                refresh: "1"
+              })}
+            >
+              Refresh folder
+            </Link>
+          </p>
+          {refreshNotice ? <p>{refreshNotice}</p> : null}
+          {entries.mode === "degraded-read-only" ? <p>Degraded read-only mode: serving cached metadata and derivatives.</p> : null}
+        </header>
 
-      <section>
-        <h2>Folders</h2>
-        {entries.folders.length === 0 ? (
-          <p>No folders found in this folder.</p>
-        ) : (
-          <ul>
-            {entries.folders.map((folder) => (
-              <li key={folder.path}>
-                <Link
-                  href={buildHref({
-                    folder: path.relative(mediaRoot, folder.path).replaceAll("\\", "/")
-                  })}
-                >
-                  {folder.name}
-                </Link>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+        <div className="grid gap-6 lg:grid-cols-[minmax(0,16rem)_minmax(0,1fr)]">
+          <section className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4 sm:p-5">
+            <h2 className="text-lg font-medium">Folders</h2>
+            {entries.folders.length === 0 ? (
+              <p>No folders found in this folder.</p>
+            ) : (
+              <ul>
+                {entries.folders.map((folder) => (
+                  <li key={folder.path}>
+                    <Link
+                      href={buildHref({
+                        folder: path.relative(mediaRoot, folder.path).replaceAll("\\", "/")
+                      })}
+                    >
+                      {folder.name}
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
 
-      <section>
-        <h2>Media</h2>
-        {entries.media.length === 0 ? (
-          <p>No media found in this folder.</p>
-        ) : (
-          <ul>
-            {entries.media.map((media) => (
-              <li key={media.path}>
+          <section className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4 sm:p-5">
+            <h2 className="text-lg font-medium">Media</h2>
+            {entries.media.length === 0 ? (
+              <p>No media found in this folder.</p>
+            ) : (
+              <ul>
+                {entries.media.map((media) => (
+                  <li key={media.path}>
                 {PHOTO_NAME_PATTERN.test(media.name) && media.isPreviewable ? (
                   <>
                     <img
@@ -201,79 +205,81 @@ export default async function HomePage({
                 ) : (
                   " (non-previewable)"
                 )}
-              </li>
-            ))}
-          </ul>
-        )}
-        {entries.nextCursor ? (
-          <p>
-            <Link
-              href={buildHref({
-                folder: currentFolderParam,
-                cursor: entries.nextCursor
-              })}
-            >
-              Load more media
-            </Link>
-          </p>
-        ) : null}
-      </section>
-
-      {lightboxScope?.current ? (
-        <section>
-          <h2>Lightbox</h2>
-          <p>{lightboxScope.current.name}</p>
-          {PHOTO_NAME_PATTERN.test(lightboxScope.current.name) ? (
-            <p>
-              <img
-                src={buildDerivativeSrc(toRelativeMediaPath(lightboxScope.current.path), "display")}
-                alt={lightboxScope.current.name}
-                width={600}
-                height={400}
-              />
-            </p>
-          ) : null}
-          {PHOTO_NAME_PATTERN.test(lightboxScope.current.name) ? (
-            <p>
-              <a href={buildOriginalSrc(toRelativeMediaPath(lightboxScope.current.path))}>Open original image</a>
-            </p>
-          ) : null}
-          {VIDEO_NAME_PATTERN.test(lightboxScope.current.name) ? (
-            <p>
-              <video controls preload="metadata" src={buildVideoSrc(toRelativeMediaPath(lightboxScope.current.path))} />
-            </p>
-          ) : null}
-          <p>
-            {lightboxScope.previous ? (
-              <Link
-                href={buildHref({
-                  folder: currentFolderParam,
-                  cursor: rawCursor,
-                  lightbox: toRelativeMediaPath(lightboxScope.previous.path)
-                })}
-              >
-                Previous
-              </Link>
-            ) : (
-              "Previous"
-            )}{" "}
-            |{" "}
-            {lightboxScope.next ? (
-              <Link
-                href={buildHref({
-                  folder: currentFolderParam,
-                  cursor: rawCursor,
-                  lightbox: toRelativeMediaPath(lightboxScope.next.path)
-                })}
-              >
-                Next
-              </Link>
-            ) : (
-              "Next"
+                  </li>
+                ))}
+              </ul>
             )}
-          </p>
-        </section>
-      ) : null}
+            {entries.nextCursor ? (
+              <p>
+                <Link
+                  href={buildHref({
+                    folder: currentFolderParam,
+                    cursor: entries.nextCursor
+                  })}
+                >
+                  Load more media
+                </Link>
+              </p>
+            ) : null}
+          </section>
+        </div>
+
+        {lightboxScope?.current ? (
+          <section>
+            <h2>Lightbox</h2>
+            <p>{lightboxScope.current.name}</p>
+            {PHOTO_NAME_PATTERN.test(lightboxScope.current.name) ? (
+              <p>
+                <img
+                  src={buildDerivativeSrc(toRelativeMediaPath(lightboxScope.current.path), "display")}
+                  alt={lightboxScope.current.name}
+                  width={600}
+                  height={400}
+                />
+              </p>
+            ) : null}
+            {PHOTO_NAME_PATTERN.test(lightboxScope.current.name) ? (
+              <p>
+                <a href={buildOriginalSrc(toRelativeMediaPath(lightboxScope.current.path))}>Open original image</a>
+              </p>
+            ) : null}
+            {VIDEO_NAME_PATTERN.test(lightboxScope.current.name) ? (
+              <p>
+                <video controls preload="metadata" src={buildVideoSrc(toRelativeMediaPath(lightboxScope.current.path))} />
+              </p>
+            ) : null}
+            <p>
+              {lightboxScope.previous ? (
+                <Link
+                  href={buildHref({
+                    folder: currentFolderParam,
+                    cursor: rawCursor,
+                    lightbox: toRelativeMediaPath(lightboxScope.previous.path)
+                  })}
+                >
+                  Previous
+                </Link>
+              ) : (
+                "Previous"
+              )}{" "}
+              |{" "}
+              {lightboxScope.next ? (
+                <Link
+                  href={buildHref({
+                    folder: currentFolderParam,
+                    cursor: rawCursor,
+                    lightbox: toRelativeMediaPath(lightboxScope.next.path)
+                  })}
+                >
+                  Next
+                </Link>
+              ) : (
+                "Next"
+              )}
+            </p>
+          </section>
+        ) : null}
+      </div>
     </main>
   );
 }
