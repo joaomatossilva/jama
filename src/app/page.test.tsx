@@ -119,4 +119,59 @@ describe("HomePage shell", () => {
     expect(markup).toContain("data-infinite-scroll=\"true\"");
     expect(markup).toContain("href=\"/?cursor=cursor-next\"");
   });
+
+  it("renders photos and videos in one responsive card grid with consistent card containers", async () => {
+    browseFolderMock.mockResolvedValue({
+      folders: [],
+      media: [
+        { name: "a.jpg", path: "C:\\media-root\\a.jpg", isPreviewable: true },
+        { name: "clip.mp4", path: "C:\\media-root\\clip.mp4", isPreviewable: true }
+      ],
+      nextCursor: null,
+      mode: "normal"
+    });
+
+    const markup = renderToStaticMarkup(await HomePage({ searchParams: {} }));
+    const cardMatches = markup.match(/data-media-card=\"true\"/g) ?? [];
+
+    expect(markup).toContain("grid-cols-1");
+    expect(markup).toContain("sm:grid-cols-2");
+    expect(markup).toContain("xl:grid-cols-3");
+    expect(cardMatches).toHaveLength(2);
+    expect(markup).toContain("a.jpg");
+    expect(markup).toContain("clip.mp4");
+  });
+
+  it("lazy-loads media surfaces so initial page payload stays light", async () => {
+    browseFolderMock.mockResolvedValue({
+      folders: [],
+      media: [
+        { name: "a.jpg", path: "C:\\media-root\\a.jpg", isPreviewable: true },
+        { name: "clip.mp4", path: "C:\\media-root\\clip.mp4", isPreviewable: true }
+      ],
+      nextCursor: null,
+      mode: "normal"
+    });
+
+    const markup = renderToStaticMarkup(await HomePage({ searchParams: {} }));
+
+    expect(markup).toContain("loading=\"lazy\"");
+    expect(markup).toContain("<video");
+    expect(markup).toContain("preload=\"none\"");
+  });
+
+  it("renders video cards with explicit play affordance and media-type badge", async () => {
+    browseFolderMock.mockResolvedValue({
+      folders: [],
+      media: [{ name: "clip.mp4", path: "C:\\media-root\\clip.mp4", isPreviewable: true }],
+      nextCursor: null,
+      mode: "normal"
+    });
+
+    const markup = renderToStaticMarkup(await HomePage({ searchParams: {} }));
+
+    expect(markup).toContain("data-video-badge=\"true\"");
+    expect(markup).toContain("Video");
+    expect(markup).toContain("Play");
+  });
 });

@@ -198,44 +198,70 @@ export default async function HomePage({
             {entries.media.length === 0 ? (
               <p>No media found in this folder.</p>
             ) : (
-              <ul>
-                {entries.media.map((media) => (
-                  <li key={media.path}>
-                {PHOTO_NAME_PATTERN.test(media.name) && media.isPreviewable ? (
-                  <>
-                    <img
-                      src={buildDerivativeSrc(toRelativeMediaPath(media.path), "thumbnail")}
-                      alt={media.name}
-                      width={120}
-                      height={120}
-                    />{" "}
-                    {media.name}
-                  </>
-                ) : (
-                  <>
-                    {media.name}
-                    {VIDEO_NAME_PATTERN.test(media.name) && media.isPreviewable ? " (video)" : ""}
-                  </>
-                )}
-                {media.isPreviewable ? (
-                  <>
-                    {" "}
-                    -{" "}
-                    <Link
-                      href={buildHref({
-                         folder: currentFolderParam,
-                         cursor: targetCursor,
-                         lightbox: toRelativeMediaPath(media.path)
-                       })}
+              <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+                {entries.media.map((media) => {
+                  const isPhoto = PHOTO_NAME_PATTERN.test(media.name);
+                  const isVideo = VIDEO_NAME_PATTERN.test(media.name);
+                  const relativeMediaPath = toRelativeMediaPath(media.path);
+
+                  return (
+                    <li
+                      key={media.path}
+                      data-media-card="true"
+                      className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950/70"
                     >
-                      Open
-                    </Link>
-                  </>
-                ) : (
-                  " (non-previewable)"
-                )}
-                  </li>
-                ))}
+                      <div className="space-y-3 p-3">
+                        {isPhoto && media.isPreviewable ? (
+                          <img
+                            src={buildDerivativeSrc(relativeMediaPath, "thumbnail")}
+                            alt={media.name}
+                            width={480}
+                            height={320}
+                            loading="lazy"
+                            decoding="async"
+                            className="aspect-video w-full rounded-lg object-cover"
+                          />
+                        ) : null}
+                        {isVideo && media.isPreviewable ? (
+                          <div className="relative">
+                            <video
+                              src={buildVideoSrc(relativeMediaPath)}
+                              preload="none"
+                              controls
+                              playsInline
+                              className="aspect-video w-full rounded-lg border border-zinc-800 bg-zinc-900/70"
+                            />
+                            <span
+                              data-video-badge="true"
+                              className="absolute left-2 top-2 rounded-full border border-zinc-700 bg-zinc-950/80 px-2 py-0.5 text-xs text-zinc-100"
+                            >
+                              Video
+                            </span>
+                            <span className="pointer-events-none absolute bottom-2 right-2 rounded-full border border-zinc-700 bg-zinc-950/80 px-2 py-0.5 text-xs text-zinc-100">
+                              Play
+                            </span>
+                          </div>
+                        ) : null}
+                        <p>{media.name}</p>
+                        {media.isPreviewable ? (
+                          <p>
+                            <Link
+                              href={buildHref({
+                                folder: currentFolderParam,
+                                cursor: targetCursor,
+                                lightbox: relativeMediaPath
+                              })}
+                            >
+                              Open
+                            </Link>
+                          </p>
+                        ) : (
+                          <p>(non-previewable)</p>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             )}
             {entries.nextCursor ? (
