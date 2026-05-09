@@ -4,9 +4,9 @@ Deliver the first end-to-end Jama flow as a single Next.js application that boot
 
 ## Acceptance criteria
 
-- [ ] Jama runs as a single deployable Next.js application with one configured media root.
-- [ ] Opening the app lands in the folder-first browsing shell for the configured root.
-- [ ] Invalid or unsafe media-root configuration is rejected with an explicit failure mode instead of silent fallback.
+- [x] Jama runs as a single deployable Next.js application with one configured media root.
+- [x] Opening the app lands in the folder-first browsing shell for the configured root.
+- [x] Invalid or unsafe media-root configuration is rejected with an explicit failure mode instead of silent fallback.
 
 ## Blocked by
 
