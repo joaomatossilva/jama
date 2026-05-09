@@ -15,10 +15,17 @@ vi.mock("@/lib/lightbox-scope", () => ({
   buildLightboxScope: () => null
 }));
 
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({
+    push: vi.fn()
+  })
+}));
+
 import HomePage from "./page";
 
 describe("HomePage shell", () => {
   beforeEach(() => {
+    browseFolderMock.mockReset();
     browseFolderMock.mockResolvedValue({
       folders: [],
       media: [],
@@ -55,5 +62,61 @@ describe("HomePage shell", () => {
     expect(markup).toContain("rounded-xl");
     expect(markup).toContain("border-zinc-800");
     expect(markup).toContain("bg-zinc-900/60");
+  });
+
+  it("restores folder-scoped paging from URL cursor while keeping folder rows separate from media stream", async () => {
+    browseFolderMock
+      .mockResolvedValueOnce({
+        folders: [{ name: "Trips", path: "C:\\media-root\\Trips" }],
+        media: [{ name: "a.jpg", path: "C:\\media-root\\a.jpg", isPreviewable: true }],
+        nextCursor: "cursor-page-2",
+        mode: "normal"
+      })
+      .mockResolvedValueOnce({
+        folders: [{ name: "Trips", path: "C:\\media-root\\Trips" }],
+        media: [{ name: "b.jpg", path: "C:\\media-root\\b.jpg", isPreviewable: true }],
+        nextCursor: null,
+        mode: "normal"
+      });
+
+    const markup = renderToStaticMarkup(await HomePage({ searchParams: { cursor: "cursor-page-2" } }));
+
+    expect(browseFolderMock).toHaveBeenCalledTimes(2);
+    expect(browseFolderMock).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        mediaRoot: "C:\\media-root",
+        folderPath: "C:\\media-root",
+        cursor: undefined
+      })
+    );
+    expect(browseFolderMock).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        mediaRoot: "C:\\media-root",
+        folderPath: "C:\\media-root",
+        cursor: "cursor-page-2"
+      })
+    );
+
+    expect(markup).toContain("<h2 class=\"text-lg font-medium\">Folders</h2>");
+    expect(markup).toContain(">Trips</a>");
+    expect(markup).toContain("<h2 class=\"text-lg font-medium\">Media</h2>");
+    expect(markup).toContain("a.jpg");
+    expect(markup).toContain("b.jpg");
+  });
+
+  it("renders load-more as an infinite-scroll sentinel that advances URL paging cursor", async () => {
+    browseFolderMock.mockResolvedValue({
+      folders: [],
+      media: [{ name: "a.jpg", path: "C:\\media-root\\a.jpg", isPreviewable: true }],
+      nextCursor: "cursor-next",
+      mode: "normal"
+    });
+
+    const markup = renderToStaticMarkup(await HomePage({ searchParams: {} }));
+
+    expect(markup).toContain("data-infinite-scroll=\"true\"");
+    expect(markup).toContain("href=\"/?cursor=cursor-next\"");
   });
 });

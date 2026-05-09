@@ -1,6 +1,7 @@
 import path from "node:path";
 import Link from "next/link";
 
+import { InfiniteScrollLink } from "./infinite-scroll-link";
 import { buildLightboxScope } from "@/lib/lightbox-scope";
 import { resolveConfiguredMediaRoot } from "@/lib/media-root";
 import { browseFolder } from "@/lib/root-browser";
@@ -38,41 +39,69 @@ export default async function HomePage({
 
   const mediaRoot = resolveConfiguredMediaRoot();
   const relativeFolder = rawFolder?.trim();
+  const targetCursor = rawCursor?.trim() || undefined;
   const currentFolder = relativeFolder ? path.resolve(mediaRoot, relativeFolder) : mediaRoot;
   let refreshNotice: string | null = null;
-  let entries: Awaited<ReturnType<typeof browseFolder>>;
-  try {
-    entries = await browseFolder({
-      mediaRoot,
-      folderPath: currentFolder,
-      cursor: rawCursor,
-      pageSize: MEDIA_PAGE_SIZE,
-      refresh: rawRefresh === "1"
-    });
-    if (rawRefresh === "1") {
-      refreshNotice = "Folder refreshed.";
-    }
-  } catch (error) {
-    if (rawRefresh === "1" && error instanceof Error && /already running/i.test(error.message)) {
-      entries = await browseFolder({
+
+  async function loadPage(cursor: string | undefined, refresh: boolean): Promise<Awaited<ReturnType<typeof browseFolder>>> {
+    try {
+      const page = await browseFolder({
         mediaRoot,
         folderPath: currentFolder,
-        cursor: rawCursor,
-        pageSize: MEDIA_PAGE_SIZE
+        cursor,
+        pageSize: MEDIA_PAGE_SIZE,
+        refresh
       });
-      refreshNotice = "Refresh already running for this folder.";
-    } else if (rawRefresh === "1" && error instanceof Error && /degraded read-only mode|unavailable/i.test(error.message)) {
-      entries = await browseFolder({
-        mediaRoot,
-        folderPath: currentFolder,
-        cursor: rawCursor,
-        pageSize: MEDIA_PAGE_SIZE
-      });
-      refreshNotice = "Refresh unavailable: Jama is in degraded read-only mode.";
-    } else {
+      if (refresh) {
+        refreshNotice = "Folder refreshed.";
+      }
+      return page;
+    } catch (error) {
+      if (refresh && error instanceof Error && /already running/i.test(error.message)) {
+        refreshNotice = "Refresh already running for this folder.";
+        return await browseFolder({
+          mediaRoot,
+          folderPath: currentFolder,
+          cursor,
+          pageSize: MEDIA_PAGE_SIZE
+        });
+      }
+      if (refresh && error instanceof Error && /degraded read-only mode|unavailable/i.test(error.message)) {
+        refreshNotice = "Refresh unavailable: Jama is in degraded read-only mode.";
+        return await browseFolder({
+          mediaRoot,
+          folderPath: currentFolder,
+          cursor,
+          pageSize: MEDIA_PAGE_SIZE
+        });
+      }
+
       throw error;
     }
   }
+
+  const pages: Array<Awaited<ReturnType<typeof browseFolder>>> = [];
+  let pageCursor: string | undefined = undefined;
+  let refreshRequested = rawRefresh === "1";
+  while (true) {
+    const page = await loadPage(pageCursor, refreshRequested);
+    pages.push(page);
+
+    if (!targetCursor || pageCursor === targetCursor || !page.nextCursor) {
+      break;
+    }
+
+    pageCursor = page.nextCursor;
+    refreshRequested = false;
+  }
+
+  const firstPage = pages[0];
+  const lastPage = pages[pages.length - 1];
+  const entries = {
+    ...firstPage,
+    media: pages.flatMap((page) => page.media),
+    nextCursor: lastPage.nextCursor
+  };
   const rootLabel = path.basename(mediaRoot) || mediaRoot;
   const currentLabel = path.basename(currentFolder) || currentFolder;
   const relativeCurrentFolder = path.relative(mediaRoot, currentFolder).replaceAll("\\", "/");
@@ -194,10 +223,10 @@ export default async function HomePage({
                     -{" "}
                     <Link
                       href={buildHref({
-                        folder: currentFolderParam,
-                        cursor: rawCursor,
-                        lightbox: toRelativeMediaPath(media.path)
-                      })}
+                         folder: currentFolderParam,
+                         cursor: targetCursor,
+                         lightbox: toRelativeMediaPath(media.path)
+                       })}
                     >
                       Open
                     </Link>
@@ -210,16 +239,14 @@ export default async function HomePage({
               </ul>
             )}
             {entries.nextCursor ? (
-              <p>
-                <Link
-                  href={buildHref({
-                    folder: currentFolderParam,
-                    cursor: entries.nextCursor
-                  })}
-                >
-                  Load more media
-                </Link>
-              </p>
+              <InfiniteScrollLink
+                href={buildHref({
+                  folder: currentFolderParam,
+                  cursor: entries.nextCursor
+                })}
+              >
+                Load more media
+              </InfiniteScrollLink>
             ) : null}
           </section>
         </div>
@@ -252,10 +279,10 @@ export default async function HomePage({
               {lightboxScope.previous ? (
                 <Link
                   href={buildHref({
-                    folder: currentFolderParam,
-                    cursor: rawCursor,
-                    lightbox: toRelativeMediaPath(lightboxScope.previous.path)
-                  })}
+                     folder: currentFolderParam,
+                     cursor: targetCursor,
+                     lightbox: toRelativeMediaPath(lightboxScope.previous.path)
+                   })}
                 >
                   Previous
                 </Link>
@@ -266,10 +293,10 @@ export default async function HomePage({
               {lightboxScope.next ? (
                 <Link
                   href={buildHref({
-                    folder: currentFolderParam,
-                    cursor: rawCursor,
-                    lightbox: toRelativeMediaPath(lightboxScope.next.path)
-                  })}
+                     folder: currentFolderParam,
+                     cursor: targetCursor,
+                     lightbox: toRelativeMediaPath(lightboxScope.next.path)
+                   })}
                 >
                   Next
                 </Link>
