@@ -42,10 +42,12 @@ type BrowseFolderOptions = {
   databasePath?: string;
   cursor?: string;
   pageSize?: number;
+  refresh?: boolean;
 };
 
 const DEFAULT_PAGE_SIZE = 50;
 const MAX_PAGE_SIZE = 200;
+const refreshInFlight = new Set<string>();
 
 function initDb(databasePath: string): DatabaseSync {
   mkdirSync(path.dirname(databasePath), { recursive: true });
@@ -55,7 +57,8 @@ function initDb(databasePath: string): DatabaseSync {
       path TEXT PRIMARY KEY,
       parent_path TEXT,
       name TEXT NOT NULL,
-      is_scanned INTEGER NOT NULL DEFAULT 0
+      is_scanned INTEGER NOT NULL DEFAULT 0,
+      is_missing INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS media (
       path TEXT PRIMARY KEY,
@@ -63,14 +66,25 @@ function initDb(databasePath: string): DatabaseSync {
       name TEXT NOT NULL,
       extension TEXT NOT NULL,
       is_supported INTEGER NOT NULL,
-      modified_ms INTEGER NOT NULL DEFAULT 0
+      modified_ms INTEGER NOT NULL DEFAULT 0,
+      is_missing INTEGER NOT NULL DEFAULT 0
     );
   `);
+
+  const folderColumns = db.prepare("PRAGMA table_info(folders)").all();
+  const hasFolderMissing = folderColumns.some((column) => String(column.name) === "is_missing");
+  if (!hasFolderMissing) {
+    db.exec("ALTER TABLE folders ADD COLUMN is_missing INTEGER NOT NULL DEFAULT 0;");
+  }
 
   const mediaColumns = db.prepare("PRAGMA table_info(media)").all();
   const hasModifiedMs = mediaColumns.some((column) => String(column.name) === "modified_ms");
   if (!hasModifiedMs) {
     db.exec("ALTER TABLE media ADD COLUMN modified_ms INTEGER NOT NULL DEFAULT 0;");
+  }
+  const hasMediaMissing = mediaColumns.some((column) => String(column.name) === "is_missing");
+  if (!hasMediaMissing) {
+    db.exec("ALTER TABLE media ADD COLUMN is_missing INTEGER NOT NULL DEFAULT 0;");
   }
 
   return db;
@@ -88,21 +102,28 @@ function resolveTargetFolder(mediaRoot: string, folderPath: string): string {
   return target;
 }
 
-function upsertFolder(db: DatabaseSync, targetPath: string, parentPath: string | null, isScanned: 0 | 1): void {
+function upsertFolder(
+  db: DatabaseSync,
+  targetPath: string,
+  parentPath: string | null,
+  isScanned: 0 | 1,
+  isMissing: 0 | 1
+): void {
   const name = path.basename(targetPath) || targetPath;
   db.prepare(
     `
-      INSERT INTO folders(path, parent_path, name, is_scanned)
-      VALUES (?, ?, ?, ?)
+      INSERT INTO folders(path, parent_path, name, is_scanned, is_missing)
+      VALUES (?, ?, ?, ?, ?)
       ON CONFLICT(path) DO UPDATE SET
         parent_path = excluded.parent_path,
         name = excluded.name,
         is_scanned = CASE
           WHEN excluded.is_scanned = 1 THEN 1
           ELSE folders.is_scanned
-        END
+        END,
+        is_missing = excluded.is_missing
     `
-  ).run(targetPath, parentPath, name, isScanned);
+  ).run(targetPath, parentPath, name, isScanned, isMissing);
 }
 
 function toCursor(modifiedMs: number, mediaPath: string): string {
@@ -144,7 +165,7 @@ function normalizePageSize(pageSize?: number): number {
 
 function readCachedEntries(db: DatabaseSync, targetFolder: string, options: BrowseFolderOptions): RootEntries {
   const folderRows = db
-    .prepare("SELECT name, path FROM folders WHERE parent_path = ? ORDER BY name COLLATE NOCASE ASC")
+    .prepare("SELECT name, path FROM folders WHERE parent_path = ? AND is_missing = 0 ORDER BY name COLLATE NOCASE ASC")
     .all(targetFolder);
   const folderEntries = folderRows.map((row) => ({
     name: String(row.name),
@@ -158,6 +179,7 @@ function readCachedEntries(db: DatabaseSync, targetFolder: string, options: Brow
       SELECT name, path, is_supported, modified_ms
       FROM media
       WHERE parent_path = ?
+        AND is_missing = 0
         AND (modified_ms < ? OR (modified_ms = ? AND path < ?))
       ORDER BY modified_ms DESC, path DESC
       LIMIT ?
@@ -166,6 +188,7 @@ function readCachedEntries(db: DatabaseSync, targetFolder: string, options: Brow
       SELECT name, path, is_supported, modified_ms
       FROM media
       WHERE parent_path = ?
+        AND is_missing = 0
       ORDER BY modified_ms DESC, path DESC
       LIMIT ?
     `;
@@ -192,17 +215,21 @@ async function discoverAndCache(
   db: DatabaseSync,
   mediaRoot: string,
   targetFolder: string,
-  options: BrowseFolderOptions
+  options: BrowseFolderOptions,
+  markMissing: boolean
 ): Promise<RootEntries> {
   const root = path.resolve(mediaRoot);
   const parentPath = targetFolder === root ? path.dirname(root) : path.dirname(targetFolder);
-  upsertFolder(db, targetFolder, parentPath, 1);
+  upsertFolder(db, targetFolder, parentPath, 1, 0);
+  const seenFolderPaths: string[] = [];
+  const seenMediaPaths: string[] = [];
 
   const dirents = await readdir(targetFolder, { withFileTypes: true });
   for (const entry of dirents) {
     const entryPath = path.join(targetFolder, entry.name);
     if (entry.isDirectory()) {
-      upsertFolder(db, entryPath, targetFolder, 0);
+      seenFolderPaths.push(entryPath);
+      upsertFolder(db, entryPath, targetFolder, 0, 0);
       continue;
     }
 
@@ -214,18 +241,42 @@ async function discoverAndCache(
     const isSupported = SUPPORTED_EXTENSIONS.has(extension) ? 1 : 0;
     const details = await stat(entryPath);
     const modifiedMs = Math.trunc(details.mtimeMs);
+    seenMediaPaths.push(entryPath);
     db.prepare(
       `
-        INSERT INTO media(path, parent_path, name, extension, is_supported, modified_ms)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO media(path, parent_path, name, extension, is_supported, modified_ms, is_missing)
+        VALUES (?, ?, ?, ?, ?, ?, 0)
         ON CONFLICT(path) DO UPDATE SET
           parent_path = excluded.parent_path,
           name = excluded.name,
           extension = excluded.extension,
           is_supported = excluded.is_supported,
-          modified_ms = excluded.modified_ms
+          modified_ms = excluded.modified_ms,
+          is_missing = 0
       `
     ).run(entryPath, targetFolder, entry.name, extension, isSupported, modifiedMs);
+  }
+
+  if (markMissing) {
+    if (seenFolderPaths.length === 0) {
+      db.prepare("UPDATE folders SET is_missing = 1 WHERE parent_path = ?").run(targetFolder);
+    } else {
+      const folderPlaceholders = seenFolderPaths.map(() => "?").join(", ");
+      db.prepare(`UPDATE folders SET is_missing = 1 WHERE parent_path = ? AND path NOT IN (${folderPlaceholders})`).run(
+        targetFolder,
+        ...seenFolderPaths
+      );
+    }
+
+    if (seenMediaPaths.length === 0) {
+      db.prepare("UPDATE media SET is_missing = 1 WHERE parent_path = ?").run(targetFolder);
+    } else {
+      const mediaPlaceholders = seenMediaPaths.map(() => "?").join(", ");
+      db.prepare(`UPDATE media SET is_missing = 1 WHERE parent_path = ? AND path NOT IN (${mediaPlaceholders})`).run(
+        targetFolder,
+        ...seenMediaPaths
+      );
+    }
   }
 
   return readCachedEntries(db, targetFolder, options);
@@ -236,6 +287,19 @@ export async function browseFolder(options: BrowseFolderOptions): Promise<RootEn
   const db = initDb(options.databasePath ?? DEFAULT_DB_PATH);
 
   try {
+    if (options.refresh) {
+      if (refreshInFlight.has(targetFolder)) {
+        throw new Error(`Refresh already running for folder: ${targetFolder}`);
+      }
+
+      refreshInFlight.add(targetFolder);
+      try {
+        return await discoverAndCache(db, options.mediaRoot, targetFolder, options, true);
+      } finally {
+        refreshInFlight.delete(targetFolder);
+      }
+    }
+
     const folderRow = db
       .prepare("SELECT is_scanned FROM folders WHERE path = ?")
       .get(targetFolder);
@@ -244,7 +308,7 @@ export async function browseFolder(options: BrowseFolderOptions): Promise<RootEn
       return readCachedEntries(db, targetFolder, options);
     }
 
-    return await discoverAndCache(db, options.mediaRoot, targetFolder, options);
+    return await discoverAndCache(db, options.mediaRoot, targetFolder, options, false);
   } finally {
     db.close();
   }

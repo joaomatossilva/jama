@@ -1,6 +1,7 @@
 import { mkdtemp, mkdir, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { browseFolder } from "./root-browser";
@@ -172,5 +173,72 @@ describe("browseFolder", () => {
 
     expect(secondPage.media.map((media) => media.name)).toEqual(["oldest.jpg"]);
     expect(secondPage.nextCursor).toBeNull();
+  });
+
+  it("refreshes a folder on demand and marks missing direct children without deleting history", async () => {
+    const root = await createMediaRoot();
+    const dbPath = await createCacheDbPath();
+    const staleFolder = path.join(root, "stale-folder");
+    const staleMedia = path.join(root, "stale.jpg");
+
+    await mkdir(staleFolder);
+    await writeFile(staleMedia, "x");
+
+    const initial = await browseFolder({
+      mediaRoot: root,
+      folderPath: root,
+      databasePath: dbPath
+    });
+    expect(initial.folders.map((folder) => folder.name)).toEqual(["stale-folder"]);
+    expect(initial.media.map((media) => media.name)).toEqual(["stale.jpg"]);
+
+    await rm(staleFolder, { recursive: true, force: true });
+    await rm(staleMedia, { force: true });
+    await writeFile(path.join(root, "fresh.jpg"), "x");
+
+    const refreshed = await browseFolder({
+      mediaRoot: root,
+      folderPath: root,
+      databasePath: dbPath,
+      refresh: true
+    });
+
+    expect(refreshed.folders).toEqual([]);
+    expect(refreshed.media.map((media) => media.name)).toEqual(["fresh.jpg"]);
+
+    const db = new DatabaseSync(dbPath);
+    try {
+      const staleFolderRow = db.prepare("SELECT is_missing FROM folders WHERE path = ?").get(staleFolder);
+      const staleMediaRow = db.prepare("SELECT is_missing FROM media WHERE path = ?").get(staleMedia);
+      expect(Number(staleFolderRow?.is_missing)).toBe(1);
+      expect(Number(staleMediaRow?.is_missing)).toBe(1);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("prevents duplicate refresh work for the same folder scope", async () => {
+    const root = await createMediaRoot();
+    const dbPath = await createCacheDbPath();
+
+    await writeFile(path.join(root, "one.jpg"), "x");
+
+    const firstRefresh = browseFolder({
+      mediaRoot: root,
+      folderPath: root,
+      databasePath: dbPath,
+      refresh: true
+    });
+    const secondRefresh = browseFolder({
+      mediaRoot: root,
+      folderPath: root,
+      databasePath: dbPath,
+      refresh: true
+    });
+
+    const [firstResult, secondResult] = await Promise.allSettled([firstRefresh, secondRefresh]);
+    expect(firstResult.status).toBe("fulfilled");
+    expect(secondResult.status).toBe("rejected");
+    expect(secondResult.status === "rejected" ? String(secondResult.reason) : "").toMatch(/already running/i);
   });
 });

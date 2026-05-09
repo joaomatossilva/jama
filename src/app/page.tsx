@@ -12,6 +12,7 @@ type HomePageSearchParams = {
   folder?: string | string[];
   cursor?: string | string[];
   lightbox?: string | string[];
+  refresh?: string | string[];
 };
 
 export default async function HomePage({
@@ -29,22 +30,45 @@ export default async function HomePage({
   const rawLightbox = Array.isArray(resolvedSearchParams.lightbox)
     ? resolvedSearchParams.lightbox[0]
     : resolvedSearchParams.lightbox;
+  const rawRefresh = Array.isArray(resolvedSearchParams.refresh)
+    ? resolvedSearchParams.refresh[0]
+    : resolvedSearchParams.refresh;
 
   const mediaRoot = resolveMediaRoot();
   const relativeFolder = rawFolder?.trim();
   const currentFolder = relativeFolder ? path.resolve(mediaRoot, relativeFolder) : mediaRoot;
-  const entries = await browseFolder({
-    mediaRoot,
-    folderPath: currentFolder,
-    cursor: rawCursor,
-    pageSize: MEDIA_PAGE_SIZE
-  });
+  let refreshNotice: string | null = null;
+  let entries;
+  try {
+    entries = await browseFolder({
+      mediaRoot,
+      folderPath: currentFolder,
+      cursor: rawCursor,
+      pageSize: MEDIA_PAGE_SIZE,
+      refresh: rawRefresh === "1"
+    });
+    if (rawRefresh === "1") {
+      refreshNotice = "Folder refreshed.";
+    }
+  } catch (error) {
+    if (rawRefresh === "1" && error instanceof Error && /already running/i.test(error.message)) {
+      entries = await browseFolder({
+        mediaRoot,
+        folderPath: currentFolder,
+        cursor: rawCursor,
+        pageSize: MEDIA_PAGE_SIZE
+      });
+      refreshNotice = "Refresh already running for this folder.";
+    } else {
+      throw error;
+    }
+  }
   const rootLabel = path.basename(mediaRoot) || mediaRoot;
   const currentLabel = path.basename(currentFolder) || currentFolder;
   const relativeCurrentFolder = path.relative(mediaRoot, currentFolder).replaceAll("\\", "/");
   const currentFolderParam = relativeCurrentFolder ? relativeCurrentFolder : undefined;
 
-  function buildHref(params: { folder?: string; cursor?: string; lightbox?: string }): string {
+  function buildHref(params: { folder?: string; cursor?: string; lightbox?: string; refresh?: string }): string {
     const query = new URLSearchParams();
     if (params.folder) {
       query.set("folder", params.folder);
@@ -54,6 +78,9 @@ export default async function HomePage({
     }
     if (params.lightbox) {
       query.set("lightbox", params.lightbox);
+    }
+    if (params.refresh) {
+      query.set("refresh", params.refresh);
     }
 
     const serialized = query.toString();
@@ -73,6 +100,17 @@ export default async function HomePage({
         Current folder: {currentLabel} ({currentFolder})
       </p>
       {currentFolder !== mediaRoot ? <Link href="/">Back to root</Link> : null}
+      <p>
+        <Link
+          href={buildHref({
+            folder: currentFolderParam,
+            refresh: "1"
+          })}
+        >
+          Refresh folder
+        </Link>
+      </p>
+      {refreshNotice ? <p>{refreshNotice}</p> : null}
 
       <section>
         <h2>Folders</h2>
