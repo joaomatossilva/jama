@@ -7,6 +7,7 @@ import { browseFolder } from "@/lib/root-browser";
 
 export const dynamic = "force-dynamic";
 const MEDIA_PAGE_SIZE = 2;
+const PHOTO_NAME_PATTERN = /\.(jpe?g|png|webp|gif|avif)$/i;
 
 type HomePageSearchParams = {
   folder?: string | string[];
@@ -38,7 +39,7 @@ export default async function HomePage({
   const relativeFolder = rawFolder?.trim();
   const currentFolder = relativeFolder ? path.resolve(mediaRoot, relativeFolder) : mediaRoot;
   let refreshNotice: string | null = null;
-  let entries;
+  let entries: Awaited<ReturnType<typeof browseFolder>>;
   try {
     entries = await browseFolder({
       mediaRoot,
@@ -85,6 +86,18 @@ export default async function HomePage({
 
     const serialized = query.toString();
     return serialized ? `/?${serialized}` : "/";
+  }
+
+  function toRelativeMediaPath(absoluteMediaPath: string): string {
+    return path.relative(mediaRoot, absoluteMediaPath).replaceAll("\\", "/");
+  }
+
+  function buildDerivativeSrc(relativeMediaPath: string, kind: "thumbnail" | "display"): string {
+    return `/api/photos/derivative?path=${encodeURIComponent(relativeMediaPath)}&kind=${kind}`;
+  }
+
+  function buildOriginalSrc(relativeMediaPath: string): string {
+    return `/api/photos/original?path=${encodeURIComponent(relativeMediaPath)}`;
   }
 
   const lightboxScope = rawLightbox
@@ -141,7 +154,19 @@ export default async function HomePage({
           <ul>
             {entries.media.map((media) => (
               <li key={media.path}>
-                {media.name}
+                {PHOTO_NAME_PATTERN.test(media.name) && media.isPreviewable ? (
+                  <>
+                    <img
+                      src={buildDerivativeSrc(toRelativeMediaPath(media.path), "thumbnail")}
+                      alt={media.name}
+                      width={120}
+                      height={120}
+                    />{" "}
+                    {media.name}
+                  </>
+                ) : (
+                  media.name
+                )}
                 {media.isPreviewable ? (
                   <>
                     {" "}
@@ -150,7 +175,7 @@ export default async function HomePage({
                       href={buildHref({
                         folder: currentFolderParam,
                         cursor: rawCursor,
-                        lightbox: path.relative(mediaRoot, media.path).replaceAll("\\", "/")
+                        lightbox: toRelativeMediaPath(media.path)
                       })}
                     >
                       Open
@@ -181,13 +206,28 @@ export default async function HomePage({
         <section>
           <h2>Lightbox</h2>
           <p>{lightboxScope.current.name}</p>
+          {PHOTO_NAME_PATTERN.test(lightboxScope.current.name) ? (
+            <p>
+              <img
+                src={buildDerivativeSrc(toRelativeMediaPath(lightboxScope.current.path), "display")}
+                alt={lightboxScope.current.name}
+                width={600}
+                height={400}
+              />
+            </p>
+          ) : null}
+          {PHOTO_NAME_PATTERN.test(lightboxScope.current.name) ? (
+            <p>
+              <a href={buildOriginalSrc(toRelativeMediaPath(lightboxScope.current.path))}>Open original image</a>
+            </p>
+          ) : null}
           <p>
             {lightboxScope.previous ? (
               <Link
                 href={buildHref({
                   folder: currentFolderParam,
                   cursor: rawCursor,
-                  lightbox: path.relative(mediaRoot, lightboxScope.previous.path).replaceAll("\\", "/")
+                  lightbox: toRelativeMediaPath(lightboxScope.previous.path)
                 })}
               >
                 Previous
@@ -201,7 +241,7 @@ export default async function HomePage({
                 href={buildHref({
                   folder: currentFolderParam,
                   cursor: rawCursor,
-                  lightbox: path.relative(mediaRoot, lightboxScope.next.path).replaceAll("\\", "/")
+                  lightbox: toRelativeMediaPath(lightboxScope.next.path)
                 })}
               >
                 Next
