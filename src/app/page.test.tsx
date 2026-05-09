@@ -145,6 +145,19 @@ describe("HomePage shell", () => {
     expect(markup).toContain("clip.mp4");
   });
 
+  it("opens previewable media in the dedicated fullscreen lightbox route", async () => {
+    browseFolderMock.mockResolvedValue({
+      folders: [],
+      media: [{ name: "a.jpg", path: "C:\\media-root\\a.jpg", isPreviewable: true }],
+      nextCursor: null,
+      mode: "normal"
+    });
+
+    const markup = renderToStaticMarkup(await HomePage({ searchParams: {} }));
+
+    expect(markup).toContain("href=\"/lightbox?lightbox=a.jpg\"");
+  });
+
   it("lazy-loads media surfaces so initial page payload stays light", async () => {
     browseFolderMock.mockResolvedValue({
       folders: [],

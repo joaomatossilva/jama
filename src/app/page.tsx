@@ -157,6 +157,19 @@ export default async function HomePage({
     return serialized ? `/?${serialized}` : "/";
   }
 
+  function buildLightboxHref(params: { folder?: string; cursor?: string; lightbox: string }): string {
+    const query = new URLSearchParams();
+    if (params.folder) {
+      query.set("folder", params.folder);
+    }
+    if (params.cursor) {
+      query.set("cursor", params.cursor);
+    }
+    query.set("lightbox", params.lightbox);
+
+    return `/lightbox?${query.toString()}`;
+  }
+
   function toRelativeMediaPath(absoluteMediaPath: string): string {
     return path.relative(mediaRoot, absoluteMediaPath).replaceAll("\\", "/");
   }
@@ -311,7 +324,7 @@ export default async function HomePage({
                         {media.isPreviewable ? (
                           <p>
                             <Link
-                              href={buildHref({
+                              href={buildLightboxHref({
                                 folder: currentFolderParam,
                                 cursor: targetCursor,
                                 lightbox: relativeMediaPath
